@@ -1,0 +1,190 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: r2r-lab
+---
+# Reusable shape: each layer is one Deployment + one Service off the same image,
+# differentiated only by the ROLE env var and its downstream URL.
+# ------------------------------------------------------------------ BACKEND
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: r2r-lab
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: backend } }
+  template:
+    metadata: { labels: { app: backend } }
+    spec:
+      containers:
+        - name: backend
+          image: service-lab:1.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: ROLE, value: backend }
+          ports: [{ containerPort: 8080 }]
+          resources:
+            requests: { cpu: "10m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "96Mi" }
+          readinessProbe: { httpGet: { path: /health, port: 8080 }, initialDelaySeconds: 2 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: backend, namespace: r2r-lab }
+spec:
+  selector: { app: backend }
+  ports: [{ port: 8080, targetPort: 8080 }]
+---
+# ------------------------------------------------ OKAPI (integration adapter)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: okapi
+  namespace: r2r-lab
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: okapi } }
+  template:
+    metadata: { labels: { app: okapi } }
+    spec:
+      containers:
+        - name: okapi
+          image: service-lab:1.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: ROLE, value: okapi }
+            - { name: BACKEND_URL, value: "http://backend:8080" }
+          ports: [{ containerPort: 8080 }]
+          resources:
+            requests: { cpu: "10m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "96Mi" }
+          readinessProbe: { httpGet: { path: /health, port: 8080 }, initialDelaySeconds: 2 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: okapi, namespace: r2r-lab }
+spec:
+  selector: { app: okapi }
+  ports: [{ port: 8080, targetPort: 8080 }]
+---
+# ------------------------------------------- IRL (integration / mediation)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: irl
+  namespace: r2r-lab
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: irl } }
+  template:
+    metadata: { labels: { app: irl } }
+    spec:
+      containers:
+        - name: irl
+          image: service-lab:1.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: ROLE, value: irl }
+            - { name: OKAPI_URL, value: "http://okapi:8080" }
+          ports: [{ containerPort: 8080 }]
+          resources:
+            requests: { cpu: "10m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "96Mi" }
+          readinessProbe: { httpGet: { path: /health, port: 8080 }, initialDelaySeconds: 2 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: irl, namespace: r2r-lab }
+spec:
+  selector: { app: irl }
+  ports: [{ port: 8080, targetPort: 8080 }]
+---
+# ------------------------------------------- FACADE (business contract API)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: facade
+  namespace: r2r-lab
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: facade } }
+  template:
+    metadata: { labels: { app: facade } }
+    spec:
+      containers:
+        - name: facade
+          image: service-lab:1.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: ROLE, value: facade }
+            - { name: IRL_URL, value: "http://irl:8080" }
+          ports: [{ containerPort: 8080 }]
+          resources:
+            requests: { cpu: "10m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "96Mi" }
+          readinessProbe: { httpGet: { path: /health, port: 8080 }, initialDelaySeconds: 2 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: facade, namespace: r2r-lab }
+spec:
+  selector: { app: facade }
+  ports: [{ port: 8080, targetPort: 8080 }]
+---
+# ------------------------------------------------ OGW (edge: security/routing)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ogw
+  namespace: r2r-lab
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: ogw } }
+  template:
+    metadata: { labels: { app: ogw } }
+    spec:
+      containers:
+        - name: ogw
+          image: service-lab:1.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: ROLE, value: ogw }
+            - { name: FACADE_URL, value: "http://facade:8080" }
+            - { name: CLIENT_ID, value: "demo-client" }
+            - { name: CLIENT_SECRET, value: "demo-secret" }
+            - { name: JWT_SECRET, value: "local-lab-secret" }
+            - { name: RATE_LIMIT, value: "100" }
+          ports: [{ containerPort: 8080 }]
+          resources:
+            requests: { cpu: "10m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "96Mi" }
+          readinessProbe: { httpGet: { path: /health, port: 8080 }, initialDelaySeconds: 2 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: ogw, namespace: r2r-lab }
+spec:
+  selector: { app: ogw }
+  ports: [{ port: 8080, targetPort: 8080 }]
+---
+# ------------------------------------------------------ INGRESS (Traefik, HTTP)
+# Outside traffic enters at the OGW (the edge), never directly at inner layers.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: r2r-ingress
+  namespace: r2r-lab
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ogw
+                port:
+                  number: 8080

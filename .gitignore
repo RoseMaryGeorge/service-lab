@@ -1,0 +1,11 @@
+# macOS
+.DS_Store
+
+# Node
+node_modules/
+npm-debug.log
+
+# Generated certs & private keys — recreated by certs/gen-certs.sh (never commit secrets)
+certs/*.crt
+certs/*.key
+certs/*.srl
